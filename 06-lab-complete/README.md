@@ -48,7 +48,7 @@ Script tự khởi động agent của bạn, gọi API thật, build và chạy
 | Docker image | Multi-stage, base slim, user non-root, có `HEALTHCHECK`, < 500 MB. `CMD` lắng nghe theo biến `PORT` (mặc định 8000), uvicorn là PID 1. Container khởi động được khi **không có** Redis |
 | Compose | Một service build từ `Dockerfile` + một service dùng image `redis:*`; agent có `REDIS_URL` trỏ tới service Redis và `depends_on` nó |
 | `.dockerignore` | Loại trừ `.env`, `__pycache__`, `venv` |
-| Deploy config | `railway.toml` (builder `DOCKERFILE`, `healthcheckPath = "/health"`) **hoặc** `render.yaml` (`type: web`, `healthCheckPath: /health`, secret dùng `generateValue` / `sync: false`) |
+| Deploy config | `railway.toml` (builder `DOCKERFILE`, `healthcheckPath = "/ready"`) **hoặc** `render.yaml` (`type: web`, `healthCheckPath: /health`, secret dùng `generateValue` / `sync: false`) |
 
 ---
 
@@ -112,6 +112,27 @@ python check_production_ready.py --public-url https://your-app.railway.app   # t
 - **Chỉ PASS khi cả 12 tiêu chí ✅.** Mục ⚠️ (vd máy chưa bật Docker) cũng tính là chưa đạt, nên khi nộp bài phải chạy chế độ đầy đủ.
 - Lần đầu chạy, script build Docker image nên mất vài phút. Bài test stateless cần Redis: script dùng `REDIS_URL` nếu có, không thì tự bật container `redis:7-alpine` tạm thời.
 
+### Chạy checker trên Windows
+
+Trên Python native của Windows, checker không thể thực hiện bài test gửi SIGTERM cho tiến trình uvicorn đang xử lý request nên tiêu chí graceful shutdown hiện `⚠️`, kể cả khi Docker build và `docker stop` đều thành công. Đây là giới hạn của bài test trên Windows, không phải lý do để sửa hoặc bỏ qua checker. Để xác nhận đủ `PASS 12/12`, chạy checker trong một distro Linux/WSL2 và bật Docker Desktop WSL Integration cho distro đó:
+
+```powershell
+wsl --install -d Ubuntu
+```
+
+Sau khi cài và thiết lập Ubuntu, mở Ubuntu và chạy:
+
+```bash
+cd /mnt/c/Users/<WindowsUser>/Documents/AI-TC/K5-L3B-DAY14-NguyenDinhTruong-2A202603837-Deployment-Benchmark-Observability/06-lab-complete
+python3 -m venv ~/.venvs/day14
+source ~/.venvs/day14/bin/activate
+pip install -r requirements.txt
+docker info
+python check_production_ready.py
+```
+
+Chỉ chạy checker sau khi `docker info` kết nối được Docker Desktop. Không sửa `check_production_ready.py` để biến kết quả chưa kiểm tra thành đạt.
+
 ---
 
 ## Deploy
@@ -121,15 +142,24 @@ python check_production_ready.py --public-url https://your-app.railway.app   # t
 ```bash
 npm i -g @railway/cli
 railway login
-railway init
-railway variables set AGENT_API_KEY=your-secret-key
+# Run from this 06-lab-complete directory. Use `railway init` for a new project
+# or `railway link` to select an existing project/service.
+railway link
 railway up
 railway domain        # nhận public URL
 ```
 
+Trước khi deploy, tạo Redis trong cùng Railway project và đặt `REDIS_URL` của agent
+trỏ tới Redis. Đặt `AGENT_API_KEY` trong tab Variables của service, không ghi key vào
+source code hoặc command history. Bản Railway dùng Dockerfile và start command
+`uvicorn app.main:app`; health check `/ready` sẽ chỉ thành công khi Redis hoạt động.
+Không chạy `railway up` từ `03-cloud-deployment/railway` cho bài K5.
+
 **Render:** push repo lên GitHub → Render Dashboard → New → Blueprint → chọn repo (Render đọc `render.yaml`) → điền secret → Deploy.
 
-Sau khi deploy: `python check_production_ready.py --public-url <URL>` và ghi URL vào `DEPLOYMENT.md` (xem [DAY14_DELIVERY_CHECKLIST.md](../DAY14_DELIVERY_CHECKLIST.md)).
+Sau khi deploy, từ thư mục gốc repo chạy `python -X utf8 .\self_test_lab14.py --only CP6`
+sau khi đặt `CP6_PUBLIC_URL` và `CP6_API_KEY`. Ghi URL, kết quả bốn endpoint và ảnh
+minh chứng vào `DEPLOYMENT.md` (xem [DAY14_DELIVERY_CHECKLIST.md](../DAY14_DELIVERY_CHECKLIST.md)).
 
 ---
 

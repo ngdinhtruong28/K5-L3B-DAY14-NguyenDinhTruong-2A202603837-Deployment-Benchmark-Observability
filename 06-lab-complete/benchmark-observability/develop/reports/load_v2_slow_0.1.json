@@ -1,0 +1,26 @@
+{
+  "target": "http://127.0.0.1:8002",
+  "concurrency": 20,
+  "total_requests": 300,
+  "duration_s": 6.29,
+  "rps": 47.71,
+  "error_rate": 0.0,
+  "status_codes": {
+    "200": 300
+  },
+  "latency_ms": {
+    "min": 152.7,
+    "avg": 353.5,
+    "p50": 190.9,
+    "p90": 1660.1,
+    "p95": 1691.3,
+    "p99": 1709.4,
+    "max": 1715.1
+  },
+  "total_cost_usd": 0.010203,
+  "slo": {
+    "p95_ms": 500,
+    "error_rate": 0.02,
+    "passed": false
+  }
+}

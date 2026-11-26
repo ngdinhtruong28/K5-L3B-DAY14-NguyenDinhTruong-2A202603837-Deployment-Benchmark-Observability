@@ -1,47 +1,234 @@
-"""
-Production AI Agent — Part 6 Final Project (bản khung)
 
-Hoàn thành các TODO để đạt đủ 12 tiêu chí trong README.md, rồi kiểm tra:
-    python check_production_ready.py
+"""Production-ready mock AI agent for the Day 14 final project."""
 
-Bản khung này chạy được (uvicorn app.main:app) nhưng chưa đạt tiêu chí nào.
-"""
+import asyncio
+import json
 import logging
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from .auth import verify_api_key
+from .cost_guard import check_budget, record_cost
+from .rate_limiter import check_rate_limit
+from .redis_client import redis_healthy
 from utils.mock_llm import ask as llm_ask
 
-# TODO (tiêu chí 10 — Structured logging):
-#   Mỗi dòng log của app phải là 1 JSON object hợp lệ, vd
-#   {"ts": "...", "lvl": "INFO", "event": "request", "path": "/ask", "status": 200, "ms": 12.3}
-#   Gợi ý: tự viết logging.Formatter dùng json.dumps.
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
 
-app = FastAPI(title="Production AI Agent")
+# ============================================================
+# Structured JSON Logging
+# ============================================================
 
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "level": record.levelname,
+            "message": record.getMessage(),
+        }
+
+        for field in (
+            "method",
+            "path",
+            "status_code",
+            "duration_ms",
+        ):
+            if hasattr(record, field):
+                entry[field] = getattr(record, field)
+
+        if record.exc_info:
+            entry["exception"] = self.formatException(record.exc_info)
+
+        return json.dumps(entry, ensure_ascii=False)
+
+
+logger = logging.getLogger("production_agent")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonFormatter())
+    logger.addHandler(handler)
+
+
+# ============================================================
+# FastAPI Lifespan - Graceful Shutdown
+# ============================================================
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("startup")
+
+    try:
+        yield
+    finally:
+        logger.info("shutdown")
+
+
+app = FastAPI(
+    title="Production AI Agent",
+    lifespan=lifespan,
+)
+
+
+# ============================================================
+# Request Models
+# ============================================================
 
 class AskRequest(BaseModel):
-    question: str = Field(..., min_length=1, max_length=2000)
+    question: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
 
 
-# TODO (tiêu chí 4): GET /health — liveness: luôn trả 200 khi process còn chạy
-#                    (kể cả khi Redis chưa kết nối được)
-# TODO (tiêu chí 5): GET /ready  — readiness: 200 khi sẵn sàng, 503 khi Redis không kết nối được
+# ============================================================
+# HTTP Request Logging Middleware
+# ============================================================
 
+@app.middleware("http")
+async def log_request(request: Request, call_next):
+    started = time.perf_counter()
+
+    try:
+        response = await call_next(request)
+
+    except Exception:
+        logger.exception(
+            "request_failed",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": round(
+                    (time.perf_counter() - started) * 1000,
+                    2,
+                ),
+            },
+        )
+        raise
+
+    logger.info(
+        "request_complete",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": round(
+                (time.perf_counter() - started) * 1000,
+                2,
+            ),
+        },
+    )
+
+    return response
+
+
+# ============================================================
+# Health Check
+# ============================================================
+
+@app.get("/health")
+def health():
+    return {
+        "status": "ok",
+    }
+
+
+# ============================================================
+# Readiness Check
+# ============================================================
+
+@app.get("/ready")
+def ready():
+    if not redis_healthy():
+        raise HTTPException(
+            status_code=503,
+            detail="Redis is unavailable",
+        )
+
+    return {
+        "ready": True,
+    }
+
+
+# ============================================================
+# Graceful Shutdown Test Endpoint
+# ============================================================
+
+@app.get("/test/slow")
+async def slow_request(seconds: int = 5):
+    """
+    Test graceful shutdown while a request is in progress.
+
+    Example:
+        GET /test/slow?seconds=5
+    """
+
+    if not 1 <= seconds <= 30:
+        raise HTTPException(
+            status_code=400,
+            detail="seconds must be between 1 and 30",
+        )
+
+    logger.info(
+        "slow_request_started",
+        extra={
+            "path": "/test/slow",
+        },
+    )
+
+    await asyncio.sleep(seconds)
+
+    logger.info(
+        "slow_request_completed",
+        extra={
+            "path": "/test/slow",
+        },
+    )
+
+    return {
+        "status": "completed",
+        "seconds": seconds,
+    }
+
+
+# ============================================================
+# AI Agent Endpoint
+# ============================================================
 
 @app.post("/ask")
-def ask(body: AskRequest):
-    # TODO (tiêu chí 6): bắt buộc header X-API-Key → thêm Depends(verify_api_key)
-    # TODO (tiêu chí 7): check_rate_limit(...) → 429 khi vượt giới hạn
-    # TODO (tiêu chí 8): check_budget() trước khi gọi LLM, record_cost(...) sau khi gọi → 402 khi hết budget
+def ask(
+    body: AskRequest,
+    api_key: str = Depends(verify_api_key),
+):
+    # Rate limiting
+    check_rate_limit(api_key)
+
+    # Cost protection
+    check_budget()
+
+    # Call mock LLM
     answer = llm_ask(body.question)
-    return {"question": body.question, "answer": answer}
 
+    # Record request cost
+    request_cost = record_cost(
+        input_tokens=max(
+            1,
+            len(body.question.split()),
+        ),
+        output_tokens=max(
+            1,
+            len(answer.split()),
+        ),
+    )
 
-# TODO (tiêu chí 11 — Graceful shutdown):
-#   Khi nhận SIGTERM: ngừng nhận request mới, xử lý xong request đang chạy rồi thoát (exit code 0).
-#   Gợi ý: dùng lifespan của FastAPI để dọn dẹp. Nếu tự đăng ký signal handler cho SIGTERM thì
-#   phải gọi lại handler cũ của uvicorn, nếu không process sẽ không bao giờ tắt.
+    return {
+        "question": body.question,
+        "answer": answer,
+        "cost_usd": request_cost,
+    }
