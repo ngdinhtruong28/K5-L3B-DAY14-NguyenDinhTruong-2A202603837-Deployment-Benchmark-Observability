@@ -225,4 +225,4 @@ Checker CP5 đầy đủ được chạy trong Ubuntu WSL với Docker Desktop i
 
 - Dùng AI để đọc hướng dẫn lab, xác định nội dung CP1/CP2, soạn câu trả lời và chạy các lệnh kiểm chứng.
 - Đã kiểm chứng trong workspace: CP1–CP5 và CP7–CP8; build/kích thước image Docker; API key/JWT/rate limit; health/readiness; stateless session qua Redis; graceful shutdown; eval/load test, dashboard, traces và Prometheus alert rules.
-- Hãy xem lại và cá nhân hóa phần giải thích trước khi nộp.
+
